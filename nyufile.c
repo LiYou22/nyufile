@@ -1,6 +1,11 @@
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <stdbool.h>
+#include "fat32.h"
 
 #define PARSE_SUCCESS 0
 #define PARSE_FAILURE 1
@@ -69,23 +74,74 @@ int parse_fargs(int argc, char *argv[], struct file_args *fargs) {
    * 2. no flags appears (e.g. ./nyufile disk --)
    * 3. -R doesn't followed by -s
    */
-  if (optind < argc || fargs->mode == 0 ||(fargs->mode == 'R' && fargs->sha1 == NULL)) {
+  if (optind < argc || fargs->mode == 0 ||
+      (fargs->mode == 'R' && fargs->sha1 == NULL)) {
     return PARSE_FAILURE;
   }
 
+  // Fill up the disk field of fargs
   fargs->disk = argv[1];
 
   return PARSE_SUCCESS;
 }
 
+static void print_fsysinfo(const BootEntry *be) {
+    printf("Number of FATs = %u\n", be->BPB_NumFATs);
+    printf("Number of bytes per sector = %hu\n", be->BPB_BytsPerSec);
+    printf("Number of sectors per cluster = %hhu\n", be->BPB_SecPerClus);
+    printf("Number of reserved sectors = %hu\n", be-> BPB_RsvdSecCnt);
+}
+
 int main(int argc, char *argv[]) {
   struct file_args fargs = {0};
 
-  /* Milestone 1: validate usage */
+  /* Validate usage */
   if (parse_fargs(argc, argv, &fargs) == PARSE_FAILURE) {
     print_usage();
     return EXIT_FAILURE;
   }
+
+  // Open the disk file
+  bool writable = (fargs.mode == 'r' || fargs.mode == 'R');
+  int oflag = writable ? O_RDWR : O_RDONLY;
+  int fd = open(fargs.disk, oflag);
+  if (fd == -1) {
+    perror("open() fails");
+    return EXIT_FAILURE;
+  }
+
+  // Map the file content to memory
+  struct stat st;
+  if (fstat(fd, &st) == -1) {
+    perror("fstat() fails");
+    return EXIT_FAILURE;
+  }
+
+  int prot  = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
+  void *buffer = mmap(NULL, st.st_size, prot, MAP_SHARED, fd, 0);
+  if (buffer == MAP_FAILED) {
+    perror("mmap() fails");
+    return EXIT_FAILURE;
+  }
+
+  close(fd);
+
+  switch (fargs.mode) {
+  case 'i':
+    print_fsysinfo((const BootEntry*) buffer);
+    break;
+  case 'l':
+    break;
+  case 'r':
+    break;
+  case 'R':
+    break;
+  default:
+    break;
+  }
+
+  // Unmap the disk
+  munmap(buffer, st.st_size);
 
   return 0;
 }
