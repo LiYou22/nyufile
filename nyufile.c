@@ -4,12 +4,15 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #define PARSE_SUCCESS 0
 #define PARSE_FAILURE 1
+
+/********************  Milestone 1: validate usage ********************/
 
 struct file_args {
   const char *disk;
@@ -86,6 +89,9 @@ int parse_fargs(int argc, char *argv[], struct file_args *fargs) {
   return PARSE_SUCCESS;
 }
 
+/********************  Milestone 2: print the file system information
+ * ********************/
+
 static void print_fsysinfo(const BootEntry *be) {
   printf("Number of FATs = %u\n", be->BPB_NumFATs);
   printf("Number of bytes per sector = %hu\n", be->BPB_BytsPerSec);
@@ -93,20 +99,22 @@ static void print_fsysinfo(const BootEntry *be) {
   printf("Number of reserved sectors = %hu\n", be->BPB_RsvdSecCnt);
 }
 
-static const uint8_t *get_cluster_addr(const BootEntry *be,
-                                       unsigned int clus_n) {
+/********************  Milestone 3: list the root directory
+ * ********************/
+
+static uint8_t *get_cluster_addr(const BootEntry *be, unsigned int clus_n) {
   //  Compute the sector number of the first sector of n-th cluster
   size_t sec = (be->BPB_RsvdSecCnt + be->BPB_NumFATs * be->BPB_FATSz32 +
                 (clus_n - 2) * be->BPB_SecPerClus);
   // Return the address of that sector from the start of the disk
-  return (const uint8_t *)be + sec * be->BPB_BytsPerSec;
+  return (uint8_t *)be + sec * be->BPB_BytsPerSec;
 }
 
-static const uint32_t *get_fat_addr(const BootEntry *be, unsigned int fat_n) {
+static uint32_t *get_fat_addr(const BootEntry *be, unsigned int fat_n) {
   // Compute the sector number of the first sector of n-th FAT table
   size_t sec = (be->BPB_RsvdSecCnt + fat_n * be->BPB_FATSz32);
   // Return the address of that sector from the start of the disk
-  return (const uint32_t *)((const uint8_t *)be + sec * be->BPB_BytsPerSec);
+  return (uint32_t *)((const uint8_t *)be + sec * be->BPB_BytsPerSec);
 }
 
 static void format_filename(char *dest, const unsigned char *src, bool is_dir) {
@@ -139,7 +147,7 @@ static void print_rootdir_entries_info(const BootEntry *be) {
   size_t n = be->BPB_SecPerClus * be->BPB_BytsPerSec /
              sizeof(DirEntry); // Number of Directory Entries per cluster
   size_t entry_cnt = 0;        // Number of valid diectory entries
-  bool done = false;           // Indicator of reahcing empty entry
+  bool done = false;           // Indicator of reaching empty entry
 
   // Iterate over the clusters of the root directory based on the FAT
   // FAT32 uses only 28 of its 32 bits -> mask out the high 4 bits when going to
@@ -147,8 +155,10 @@ static void print_rootdir_entries_info(const BootEntry *be) {
   for (unsigned int clus_n = be->BPB_RootClus; !done && clus_n < 0x0ffffff8;
        clus_n = fat[clus_n] & 0x0FFFFFFF) {
 
+    // Get cluster base address
     const uint8_t *clus_addr = get_cluster_addr(be, clus_n);
 
+    // Iterave over directory entries in the cluster
     for (size_t i = 0; i < n; ++i) {
       const DirEntry *de = (const DirEntry *)clus_addr + i;
 
@@ -182,6 +192,86 @@ static void print_rootdir_entries_info(const BootEntry *be) {
   }
 
   printf("Total number of entries = %zu\n", entry_cnt);
+}
+
+/********************  Milestone 4 & 5 & 6: file recovery ********************/
+
+static void recover_file_helper(BootEntry *be, DirEntry *de,
+                                const char *target_file) {
+  // Change the first byte back
+  de->DIR_Name[0] = target_file[0];
+
+  // Setup the FAT
+  if (de->DIR_FileSize == 0)
+    return;
+
+  unsigned int s_clus = ((uint32_t)de->DIR_FstClusHI << 16) | de->DIR_FstClusLO;
+  size_t bytes_per_clus = (be->BPB_SecPerClus * be->BPB_BytsPerSec);
+  unsigned int e_clus =
+      s_clus + (de->DIR_FileSize + bytes_per_clus - 1) / bytes_per_clus - 1;
+
+  for (int i = 0; i < be->BPB_NumFATs; ++i) {
+    uint32_t *fat = get_fat_addr(be, i);
+    for (unsigned int j = s_clus; j < e_clus; ++j)
+      fat[j] = j + 1;
+    fat[e_clus] = 0x0ffffff8;
+  }
+}
+
+static void recover_file(BootEntry *be, const char *target_file) {
+  // Locate the FAT
+  const uint32_t *fat = get_fat_addr(be, 0);
+
+  // Some variables used during iteration
+  size_t n = be->BPB_SecPerClus * be->BPB_BytsPerSec /
+             sizeof(DirEntry); // Number of Directory Entries per cluster
+  bool done = false;           // Indicator of reaching empty entry
+  DirEntry *match =
+      NULL;             // Deleted entry that matches the target -> to be found
+  size_t match_cnt = 0; // Number of matched entries
+
+  // Iterate over the clusters of the root directory based on the FAT
+  // Search for deleted files that match the filenames
+  for (unsigned int clus_n = be->BPB_RootClus; !done && clus_n < 0x0ffffff8;
+       clus_n = fat[clus_n] & 0x0FFFFFFF) {
+
+    // Get cluster base address
+    const uint8_t *clus_addr = get_cluster_addr(be, clus_n);
+
+    // Iterave over directory entries in the cluster
+    for (size_t i = 0; i < n; ++i) {
+      DirEntry *de = (DirEntry *)clus_addr + i;
+
+      // Stops at empty enties
+      if (de->DIR_Name[0] == 0x00) {
+        done = true;
+        break;
+      }
+
+      // Skip over undeleted files, LFN entries, and directories
+      if (de->DIR_Name[0] != 0xE5 || de->DIR_Attr == 0x0F ||
+          de->DIR_Attr & 0x10)
+        continue;
+
+      // Construct the file name
+      char filename[14];
+      format_filename(filename, de->DIR_Name, false);
+
+      // Check if filename matches the target -> skip over the first byte
+      if (strcmp(filename + 1, target_file + 1) == 0) {
+        match = de;
+        ++match_cnt;
+      }
+    }
+  }
+
+  if (match_cnt == 0) {
+    printf("%s: file not found\n", target_file);
+  } else {
+    // Recover the matched entry
+    recover_file_helper(be, match, target_file);
+    printf("%s: successfully recovered\n", target_file);
+  }
 }
 
 int main(int argc, char *argv[]) {
@@ -226,6 +316,7 @@ int main(int argc, char *argv[]) {
     print_rootdir_entries_info((const BootEntry *)buffer);
     break;
   case 'r':
+    recover_file((BootEntry *)buffer, fargs.filename);
     break;
   case 'R':
     break;
