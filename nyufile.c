@@ -267,6 +267,8 @@ static void recover_file(BootEntry *be, const char *target_file) {
 
   if (match_cnt == 0) {
     printf("%s: file not found\n", target_file);
+  } else if (match_cnt > 1) {
+    printf("%s: multiple candidates found\n", target_file);
   } else {
     // Recover the matched entry
     recover_file_helper(be, match, target_file);
