@@ -1,11 +1,12 @@
+#include "fat32.h"
 #include <fcntl.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <stdbool.h>
-#include "fat32.h"
 
 #define PARSE_SUCCESS 0
 #define PARSE_FAILURE 1
@@ -86,10 +87,101 @@ int parse_fargs(int argc, char *argv[], struct file_args *fargs) {
 }
 
 static void print_fsysinfo(const BootEntry *be) {
-    printf("Number of FATs = %u\n", be->BPB_NumFATs);
-    printf("Number of bytes per sector = %hu\n", be->BPB_BytsPerSec);
-    printf("Number of sectors per cluster = %hhu\n", be->BPB_SecPerClus);
-    printf("Number of reserved sectors = %hu\n", be-> BPB_RsvdSecCnt);
+  printf("Number of FATs = %u\n", be->BPB_NumFATs);
+  printf("Number of bytes per sector = %hu\n", be->BPB_BytsPerSec);
+  printf("Number of sectors per cluster = %hhu\n", be->BPB_SecPerClus);
+  printf("Number of reserved sectors = %hu\n", be->BPB_RsvdSecCnt);
+}
+
+static const uint8_t *get_cluster_addr(const BootEntry *be,
+                                       unsigned int clus_n) {
+  //  Compute the sector number of the first sector of n-th cluster
+  size_t sec = (be->BPB_RsvdSecCnt + be->BPB_NumFATs * be->BPB_FATSz32 +
+                (clus_n - 2) * be->BPB_SecPerClus);
+  // Return the address of that sector from the start of the disk
+  return (const uint8_t *)be + sec * be->BPB_BytsPerSec;
+}
+
+static const uint32_t *get_fat_addr(const BootEntry *be, unsigned int fat_n) {
+  // Compute the sector number of the first sector of n-th FAT table
+  size_t sec = (be->BPB_RsvdSecCnt + fat_n * be->BPB_FATSz32);
+  // Return the address of that sector from the start of the disk
+  return (const uint32_t *)((const uint8_t *)be + sec * be->BPB_BytsPerSec);
+}
+
+static void format_filename(char *dest, const unsigned char *src, bool is_dir) {
+  int idx = 0;
+  for (int j = 0; j < 8 && src[j] != ' '; ++j) {
+    dest[idx++] = src[j];
+  }
+
+  // Append the extension
+  if (src[8] != ' ') {
+    dest[idx++] = '.';
+    for (int j = 8; j < 11 && src[j] != ' '; ++j) {
+      dest[idx++] = src[j];
+    }
+  }
+
+  // If the entry is a directory, append a / indicator.
+  if (is_dir)
+    dest[idx++] = '/';
+
+  // Add the null terminator
+  dest[idx++] = '\0';
+}
+
+static void print_rootdir_entries_info(const BootEntry *be) {
+  // Locate the FAT
+  const uint32_t *fat = get_fat_addr(be, 0);
+
+  // Some variables used during iteration
+  size_t n = be->BPB_SecPerClus * be->BPB_BytsPerSec /
+             sizeof(DirEntry); // Number of Directory Entries per cluster
+  size_t entry_cnt = 0;        // Number of valid diectory entries
+  bool done = false;           // Indicator of reahcing empty entry
+
+  // Iterate over the clusters of the root directory based on the FAT
+  // FAT32 uses only 28 of its 32 bits -> mask out the high 4 bits when going to
+  // the next cluster
+  for (unsigned int clus_n = be->BPB_RootClus; !done && clus_n < 0x0ffffff8;
+       clus_n = fat[clus_n] & 0x0FFFFFFF) {
+
+    const uint8_t *clus_addr = get_cluster_addr(be, clus_n);
+
+    for (size_t i = 0; i < n; ++i) {
+      const DirEntry *de = (const DirEntry *)clus_addr + i;
+
+      // Skip deleted entries and LFN entries
+      if (de->DIR_Name[0] == 0xE5 || de->DIR_Attr == 0x0F)
+        continue;
+      // Stops at empty enties
+      if (de->DIR_Name[0] == 0x00) {
+        done = true;
+        break;
+      }
+
+      // Construct the file name
+      bool is_dir = (de->DIR_Attr & 0x10);
+      char filename[14];
+      format_filename(filename, de->DIR_Name, is_dir);
+
+      uint32_t s_clus = ((uint32_t)de->DIR_FstClusHI << 16) | de->DIR_FstClusLO;
+
+      if (is_dir) {
+        printf("%s (starting cluster = %u)\n", filename, s_clus);
+      } else if (de->DIR_FileSize == 0) {
+        printf("%s (size = %u)\n", filename, de->DIR_FileSize);
+      } else {
+        printf("%s (size = %u, starting cluster = %u)\n", filename,
+               de->DIR_FileSize, s_clus);
+      }
+
+      ++entry_cnt;
+    }
+  }
+
+  printf("Total number of entries = %zu\n", entry_cnt);
 }
 
 int main(int argc, char *argv[]) {
@@ -117,7 +209,7 @@ int main(int argc, char *argv[]) {
     return EXIT_FAILURE;
   }
 
-  int prot  = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
+  int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
   void *buffer = mmap(NULL, st.st_size, prot, MAP_SHARED, fd, 0);
   if (buffer == MAP_FAILED) {
     perror("mmap() fails");
@@ -128,9 +220,10 @@ int main(int argc, char *argv[]) {
 
   switch (fargs.mode) {
   case 'i':
-    print_fsysinfo((const BootEntry*) buffer);
+    print_fsysinfo((const BootEntry *)buffer);
     break;
   case 'l':
+    print_rootdir_entries_info((const BootEntry *)buffer);
     break;
   case 'r':
     break;
