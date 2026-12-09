@@ -1,5 +1,6 @@
 #include "fat32.h"
 #include <fcntl.h>
+#include <openssl/sha.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +12,8 @@
 
 #define PARSE_SUCCESS 0
 #define PARSE_FAILURE 1
+#define SHA_DIGEST_LENGTH 20
+#define EMPTY_FILE_SHA1 "da39a3ee5e6b4b0d3255bfef95601890afd80709"
 
 /********************  Milestone 1: validate usage ********************/
 
@@ -194,7 +197,26 @@ static void print_rootdir_entries_info(const BootEntry *be) {
   printf("Total number of entries = %zu\n", entry_cnt);
 }
 
-/********************  Milestone 4 & 5 & 6: file recovery ********************/
+/********************  Milestone 4 & 5 & 6 & 7 & 8: file recovery
+ * ********************/
+
+static bool is_sha1_match(const BootEntry *be, const DirEntry *de,
+                          const char *ref) {
+  if (de->DIR_FileSize == 0)
+    return strcmp(EMPTY_FILE_SHA1, ref) == 0;
+
+  char sha1[2 * SHA_DIGEST_LENGTH + 1];
+
+  unsigned int s_clus = ((uint32_t)de->DIR_FstClusHI << 16) | de->DIR_FstClusLO;
+  unsigned char md[SHA_DIGEST_LENGTH];
+  SHA1(get_cluster_addr(be, s_clus), de->DIR_FileSize, md);
+
+  for (int i = 0; i < SHA_DIGEST_LENGTH; ++i) {
+    sprintf(sha1 + i * 2, "%02x", md[i]);
+  }
+
+  return strcmp(sha1, ref) == 0;
+}
 
 static void recover_file_helper(BootEntry *be, DirEntry *de,
                                 const char *target_file) {
@@ -218,7 +240,8 @@ static void recover_file_helper(BootEntry *be, DirEntry *de,
   }
 }
 
-static void recover_file(BootEntry *be, const char *target_file) {
+static void recover_file(BootEntry *be, const char *target_file,
+                         const char *sha1_ref) {
   // Locate the FAT
   const uint32_t *fat = get_fat_addr(be, 0);
 
@@ -258,21 +281,30 @@ static void recover_file(BootEntry *be, const char *target_file) {
       format_filename(filename, de->DIR_Name, false);
 
       // Check if filename matches the target -> skip over the first byte
-      if (strcmp(filename + 1, target_file + 1) == 0) {
-        match = de;
-        ++match_cnt;
-      }
+      if (strcmp(filename + 1, target_file + 1) != 0)
+        continue;
+
+      // Filter out the file that doesn't match the given sha1
+      if (sha1_ref != NULL && !is_sha1_match(be, de, sha1_ref))
+        continue;
+
+      match = de;
+      ++match_cnt;
     }
   }
 
   if (match_cnt == 0) {
     printf("%s: file not found\n", target_file);
-  } else if (match_cnt > 1) {
+  } else if (match_cnt > 1 && sha1_ref == NULL) {
     printf("%s: multiple candidates found\n", target_file);
   } else {
     // Recover the matched entry
     recover_file_helper(be, match, target_file);
-    printf("%s: successfully recovered\n", target_file);
+    if (sha1_ref != NULL) {
+      printf("%s: successfully recovered with SHA-1\n", target_file);
+    } else {
+      printf("%s: successfully recovered\n", target_file);
+    }
   }
 }
 
@@ -318,7 +350,7 @@ int main(int argc, char *argv[]) {
     print_rootdir_entries_info((const BootEntry *)buffer);
     break;
   case 'r':
-    recover_file((BootEntry *)buffer, fargs.filename);
+    recover_file((BootEntry *)buffer, fargs.filename, fargs.sha1);
     break;
   case 'R':
     break;

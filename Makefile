@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -g -O2 -pedantic -std=gnu17 -Wall -Werror -Wextra
 DEPFLAGS = -MMD -MP
-# LDLIBS = -lcrypto
+LDLIBS = -lcrypto
 TARGET = nyufile
 
 SRCS = nyufile.c
@@ -11,7 +11,7 @@ DEPS = $(SRCS:.c=.d)
 all : $(TARGET)
 
 $(TARGET): $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $^
+	$(CC) $(CFLAGS) -o $@ $^ $(LDLIBS)
 
 %.o : %.c
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
