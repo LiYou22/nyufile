@@ -294,17 +294,15 @@ static bool search_clusters_helper(const BootEntry *be, uint32_t *clusters,
           used = true;
           break;
         }
+      }
 
-        if (used)
-          continue;
-        ;
+      if (used)
+        continue;
 
-        clusters[idx] = free_clusters[i];
-        if (search_clusters_helper(be, clusters, file_size, sha1_ref,
-                                   n_clusters, free_clusters, free_cnt,
-                                   idx + 1)) {
-          return true;
-        }
+      clusters[idx] = free_clusters[i];
+      if (search_clusters_helper(be, clusters, file_size, sha1_ref, n_clusters,
+                                 free_clusters, free_cnt, idx + 1)) {
+        return true;
       }
     }
   }
@@ -365,7 +363,7 @@ static void recover_file(BootEntry *be, const char *target_file,
       NULL;             // Deleted entry that matches the target -> to be found
   size_t match_cnt = 0; // Number of matched entries
   uint32_t match_clusters[MAX_FILE_CLUSTERS];
-  size_t match_n = 0;
+  size_t match_n = 0; // Number of clusters for the matched entry
 
   // Iterate over the clusters of the root directory based on the FAT
   // Search for deleted files that match the filenames
